@@ -11,9 +11,11 @@ For every selected parameter set (or a ready-made bit file) this tool
 Output layout (default root: <project>/results/nist_runs):
 
     <run_id>/
-        run_config.json              arguments, STS location, time stamp
+        run_config.json              arguments, STS location, time stamp, per-case settings
+        cases.csv                    copy of --csv (if used)
         summary.csv                  one row per (case, test)
-        report.txt                   same tables as printed on screen
+        overview.json                final summary table data (one entry per case)
+        report.txt                   same tables as printed on screen, incl. SUMMARY
         <case>/
             input/
                 bits.txt             sequence that was tested
@@ -28,12 +30,21 @@ Output layout (default root: <project>/results/nist_runs):
             results.txt              printed table
 
 Usage:
-    python tools/nist_runner.py                       interactive menu
+    python tools/nist_runner.py                       interactive menu: one or more tests, each
+                                                      = parameter set + seeds + NIST tests
     python tools/nist_runner.py --list                list available parameter sets
     python tools/nist_runner.py --pulse 0.2088 --temperature 300 --current -0.1 \
-                                --tests 1,2,3,4,5,7
+                                --tests 1,2,3,4,5,7                  (all seeds)
+    python tools/nist_runner.py --pulse 0.2088 --temperature 300 --current=-0.1 \
+                                --start-seed 1 --end-seed 1500       (seed range)
+    python tools/nist_runner.py --pulse 0.2088 --temperature 300 --current=-0.1 \
+                                --start-seed 1 --valid-runs 1000     (start seed + valid runs)
     python tools/nist_runner.py --csv my_cases.csv --tests auto
     python tools/nist_runner.py --bits-file seq.txt --tests all
+
+CSV columns: pulse_ns, temperature_K, current_mA, threshold, and optionally per
+row start_seed, end_seed, valid_runs, keep_invalids (0/1), tests (e.g. "1 2 3").
+Every row/case is tested separately; a final SUMMARY table lists all of them.
 
 Tests: "auto" (default) = every test whose minimum input length is met,
 "all" = all 15 (tests that are too short are reported as SKIPPED), or a
@@ -64,6 +75,7 @@ PROJECT_ROOT = HERE.parent
 sys.path.insert(0, str(HERE / "inputbuilder_NIST"))
 import builder  # noqa: E402  (shares path layout and bit mapping with the NIST input builder)
 
+DEFAULT_THRESHOLD = 0.8  # |mz| classification threshold
 ALPHA = 0.01            # STS significance level (defs.h)
 UNIFORMITY_ALPHA = 0.0001
 
@@ -120,17 +132,34 @@ ALIASES = {
 # STS LOCATION
 # ============================================================================
 
-def find_sts(sts_dir_arg):
-    """Return (sts_dir, assess_path). Builds assess with make if needed."""
+STS_NAMES = ("sts-2.1.2", "sts", "sts-2_1_2/sts-2.1.2")   # last one: layout of NIST's zip
+
+
+def sts_candidates(sts_dir_arg):
+    """Places to look for STS, most specific first."""
     home = Path.home()
     candidates = []
     if sts_dir_arg:
-        candidates.append(Path(sts_dir_arg))
+        candidates.append(Path(sts_dir_arg).expanduser())
     if os.environ.get("NIST_STS_DIR"):
-        candidates.append(Path(os.environ["NIST_STS_DIR"]))
-    for base in (HERE, PROJECT_ROOT, PROJECT_ROOT.parent, home, home / "fast_data"):
-        candidates.append(base / "sts-2.1.2")
-        candidates.append(base / "sts")
+        candidates.append(Path(os.environ["NIST_STS_DIR"]).expanduser())
+    bases = [HERE, HERE / "inputbuilder_NIST", HERE / "inputbuilder_NIST" / "generated_files",
+             PROJECT_ROOT, PROJECT_ROOT.parent, home, home / "fast_data"]
+    # same locations in sibling projects (e.g. ~/fast_data/simsetup_v3), where STS may already be built
+    for sib in sorted(PROJECT_ROOT.parent.glob("simsetup*"), reverse=True):
+        if sib.is_dir() and sib.resolve() != PROJECT_ROOT:
+            bases += [sib / "tools", sib / "tools" / "inputbuilder_NIST",
+                      sib / "tools" / "inputbuilder_NIST" / "generated_files"]
+    for base in bases:
+        candidates += [base / name for name in STS_NAMES]
+    return list(dict.fromkeys(candidates))
+
+
+def find_sts(sts_dir_arg):
+    """Return (sts_dir, assess_path). Builds assess with make if needed."""
+    candidates = sts_candidates(sts_dir_arg)
+    if sts_dir_arg and not candidates[0].is_dir():
+        sys.exit(f"ERROR: --sts-dir {sts_dir_arg} does not exist.")
 
     for c in candidates:
         if not (c / "src" / "assess.c").exists() and not (c / "assess").exists():
@@ -144,7 +173,15 @@ def find_sts(sts_dir_arg):
             if r.returncode == 0 and (c / "assess").exists():
                 return c.resolve(), (c / "assess").resolve()
             sys.exit(f"ERROR: `make` failed in {c}:\n{r.stdout}\n{r.stderr}")
-    sys.exit("ERROR: NIST STS (sts-2.1.2) not found. Use --sts-dir or set NIST_STS_DIR.")
+    searched = "\n".join(f"  {c}" for c in candidates)
+    sys.exit(
+        "ERROR: NIST STS (sts-2.1.2) not found. Looked in:\n" + searched + "\n\n"
+        "Find an existing copy with\n"
+        "  find ~ -name assess.c -path '*sts*' 2>/dev/null\n"
+        "and pass its folder (the one containing src/ and makefile) with\n"
+        "  --sts-dir <folder>   or   export NIST_STS_DIR=<folder>\n"
+        "or download sts-2.1.2 from https://csrc.nist.gov/projects/random-bit-generation/"
+        "documentation-and-software and unpack it into one of the places above.")
 
 
 # ============================================================================
@@ -165,7 +202,7 @@ def parse_tests(spec):
         else:
             n = ALIASES.get(re.sub(r"[^a-z]", "", tok))
         if n not in BY_ID:
-            sys.exit(f"ERROR: unknown test '{tok}'")
+            raise ValueError(f"unknown test '{tok}'")
         ids.add(n)
     return sorted(ids)
 
@@ -208,26 +245,61 @@ def discover_cases():
     return out
 
 
-def case_name(pulse, temp, current):
+def case_name(pulse, temp, current, selection=None, discard=True):
+    """Folder name of a case; seed selection and forced invalids are part of it so
+    several tests of the same parameter set in one run don't collide."""
     f = builder.format_number
-    return f"T{f(temp, 2)}K_P{f(pulse, 4)}ns_I{f(current, 4)}mA"
+    name = f"T{f(temp, 2)}K_P{f(pulse, 4)}ns_I{f(current, 4)}mA"
+    if selection and selection["mode"] == "range":
+        name += f"_S{selection['start_seed']}-{selection['end_seed']}"
+    elif selection and selection["mode"] == "start+count":
+        name += f"_S{selection['start_seed']}_{selection['valid_runs']}valid"
+    if not discard:
+        name += "_forcedinv"
+    return name
 
 
-def build_case_from_params(pulse, temp, current, threshold):
-    tables_dir = builder.build_tables_path(pulse, temp, current)
-    bits, stats = builder.build_sequence(tables_dir, threshold)
-    return {
-        "name": case_name(pulse, temp, current),
-        "bits": bits,
-        "info": {
-            "source": "tables",
-            "pulse_ns": pulse, "temperature_K": temp, "current_mA": current,
-            "threshold": threshold,
-            "discard_invalids": builder.DISCARD_INVALIDS,
-            "tables_dir": str(tables_dir),
-            "builder_stats": stats,
-        },
-    }
+def make_seed_selection(start=None, end=None, valid=None):
+    """Seed selection from separate inputs; None = all seeds.
+
+    start + end   -> seed range (a missing end/start means the last/first seed)
+    start + valid -> start seed + number of valid runs
+    """
+    if valid is not None and end is not None:
+        raise ValueError("give either an end seed or a number of valid runs, not both")
+    if valid is not None:
+        if valid < 1:
+            raise ValueError("number of valid runs must be >= 1")
+        return {"mode": "start+count", "start_seed": start, "valid_runs": valid}
+    if start is not None or end is not None:
+        return {"mode": "range", "start_seed": start, "end_seed": end}
+    return None
+
+
+def build_case_from_params(pulse, temp, current, threshold, seed_selection=None, discard=None):
+    """Case from results/tables. seed_selection None = all seeds; discard None = global setting."""
+    old_discard = builder.DISCARD_INVALIDS
+    if discard is not None:
+        builder.DISCARD_INVALIDS = discard
+    try:
+        tables_dir = builder.build_tables_path(pulse, temp, current)
+        rows = classify_seeds(tables_dir, threshold)
+        if not rows:
+            raise RuntimeError(f"no table files with a seed number in {tables_dir}")
+        sel = dict(seed_selection or {"mode": "all"})
+        if sel.get("start_seed") is None and sel["mode"] != "all":
+            sel["start_seed"] = rows[0][0]
+        if sel["mode"] == "range" and sel.get("end_seed") is None:
+            sel["end_seed"] = rows[-1][0]
+        chosen, n_bits = select_seeds(rows, sel)
+        if n_bits == 0:
+            raise RuntimeError(f"no valid runs for seed selection {sel}")
+        if sel["mode"] == "start+count" and n_bits < sel["valid_runs"]:
+            raise RuntimeError(f"only {n_bits} valid runs available from seed {sel['start_seed']} "
+                               f"(wanted {sel['valid_runs']}); lower the number of valid runs")
+        return build_case_from_seeds(pulse, temp, current, tables_dir, chosen, sel, threshold)
+    finally:
+        builder.DISCARD_INVALIDS = old_discard
 
 
 def build_case_from_file(path):
@@ -348,8 +420,11 @@ def run_case(case, args, run_dir, assess, sts_dir, selection, params):
     })
     (in_dir / "input_info.json").write_text(json.dumps(info, indent=2))
 
+    seeds = (f"{info['first_seed']}-{info['last_seed']}" if "first_seed" in info else "-")
     result = {"case": case["name"], "length": len(bits), "stream_length": stream_len,
-              "streams": streams, "ones_fraction": info["ones_fraction"], "tests": []}
+              "streams": streams, "ones_fraction": info["ones_fraction"], "seeds": seeds,
+              "seed_selection": info.get("seed_selection"),
+              "discard_invalids": info.get("discard_invalids"), "tests": []}
 
     for i, reason in skipped.items():
         result["tests"].append({"id": i, "name": BY_ID[i][2], "status": "SKIPPED", "note": reason})
@@ -436,14 +511,43 @@ def format_case(res):
     return "\n".join(lines) + "\n"
 
 
+SHORT_STATUS = {"PASS": "P", "FAIL": "F", "SKIPPED": "s", "NO RESULT": "?"}
+
+
+def format_overview(entries):
+    """Final table: one row per case, one column per NIST test.
+
+    entries: [{"case": name, "result": result dict or None, "error": str or None}]
+    """
+    ids = sorted({t["id"] for e in entries if e["result"] for t in e["result"]["tests"]})
+    w = max([len("Case")] + [len(e["case"]) for e in entries])
+    head = (f"{'Case':<{w}}  {'bits':>9}  {'seeds':<11}"
+            + "".join(f"{i:>4}" for i in ids) + "  passed")
+    lines = ["=" * len(head),
+             "SUMMARY   P = pass   F = fail   s = skipped (too short)   ? = no result   . = not run",
+             "=" * len(head), head, "-" * len(head)]
+    for e in entries:
+        if e["error"]:
+            lines.append(f"{e['case']:<{w}}  ERROR: {e['error']}")
+            continue
+        r = e["result"]
+        st = {t["id"]: t["status"] for t in r["tests"]}
+        ran = [s for s in st.values() if s in ("PASS", "FAIL")]
+        lines.append(f"{r['case']:<{w}}  {r['length']:>9,}  {r.get('seeds', '-'):<11}"
+                     + "".join(f"{SHORT_STATUS.get(st.get(i), '.'):>4}" for i in ids)
+                     + f"  {sum(s == 'PASS' for s in ran)}/{len(ran)}")
+    return "\n".join(lines) + "\n"
+
+
 def write_summary_csv(path, results):
     with open(path, "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["case", "length", "streams", "stream_length", "test_id", "test",
+        w.writerow(["case", "length", "seeds", "streams", "stream_length", "test_id", "test",
                     "status", "min_pvalue", "proportion", "note"])
         for r in results:
             for t in r["tests"]:
-                w.writerow([r["case"], r["length"], r["streams"], r["stream_length"], t["id"],
+                w.writerow([r["case"], r["length"], r.get("seeds", ""), r["streams"],
+                            r["stream_length"], t["id"],
                             t["name"], t["status"], t.get("min_pvalue", ""),
                             t.get("proportion", ""), t.get("note", "")])
 
@@ -457,25 +561,214 @@ def ask(prompt, default=None):
     return s if s else (str(default) if default is not None else "")
 
 
-def interactive(args):
-    cases = discover_cases()
-    if not cases:
-        sys.exit(f"No parameter folders found in {builder.TABLES_ROOT}. "
-                 "Use --bits-file or --csv instead.")
+def ask_int(prompt, default=None, lo=None, hi=None):
+    while True:
+        s = ask(prompt, default)
+        try:
+            v = int(s)
+        except ValueError:
+            print("  Please enter a whole number.")
+            continue
+        if (lo is not None and v < lo) or (hi is not None and v > hi):
+            print(f"  Please enter a number between {lo} and {hi}.")
+            continue
+        return v
+
+
+def ask_yes(prompt, default="y"):
+    while True:
+        s = ask(prompt + " (y/n)", default).lower()
+        if s in ("y", "yes", "n", "no"):
+            return s.startswith("y")
+        print("  Please enter y or n.")
+
+
+SEED_RE = re.compile(r"seed[_-]?(\d+)", re.IGNORECASE)
+
+
+def classify_seeds(tables_dir, threshold):
+    """Read every table once -> [(seed, bit or None, status)] in seed order.
+
+    Uses the builder's reader and classification, so the bits are identical to
+    build_sequence(); bit None = discarded invalid run or unreadable table.
+    """
+    rows = []
+    for path in builder.collect_table_files(tables_dir):
+        m = SEED_RE.search(path.name)
+        if not m:
+            continue
+        try:
+            bit, status = builder.classify_mz(builder.read_table_mz(path), threshold)
+        except Exception:
+            bit, status = None, "FAILED"
+        rows.append((int(m[1]), bit, status))
+    return sorted(rows)
+
+
+def select_seeds(rows, selection):
+    """Apply a seed selection to classify_seeds() rows -> (chosen rows, number of bits).
+
+    selection = {"mode": "all"}
+              | {"mode": "range", "start_seed": a, "end_seed": b}
+              | {"mode": "start+count", "start_seed": s, "valid_runs": n}
+    "start+count" walks from the start seed until n usable runs are collected;
+    fewer bits than n means the folder ran out of runs.
+    """
+    if selection["mode"] == "all":
+        return list(rows), sum(r[1] is not None for r in rows)
+    if selection["mode"] == "range":
+        chosen = [r for r in rows if selection["start_seed"] <= r[0] <= selection["end_seed"]]
+        return chosen, sum(r[1] is not None for r in chosen)
+    chosen, got = [], 0
+    for r in rows:
+        if r[0] < selection["start_seed"]:
+            continue
+        chosen.append(r)
+        got += r[1] is not None
+        if got == selection["valid_runs"]:      # stop at the run that gives the last wanted bit
+            break
+    return chosen, got
+
+
+def build_case_from_seeds(pulse, temp, current, tables_dir, rows, selection, threshold):
+    """Case dict from the runs chosen by a seed selection."""
+    stats = {"tables": len(rows), "valid_0": 0, "valid_1": 0, "invalid_discarded": 0,
+             "invalid_forced_0": 0, "invalid_forced_1": 0, "failed_tables": 0}
+    for _, _, status in rows:
+        stats[status.lower() if status != "FAILED" else "failed_tables"] += 1
+    return {
+        "name": case_name(pulse, temp, current, selection, builder.DISCARD_INVALIDS),
+        "bits": "".join(bit for _, bit, _ in rows if bit is not None),
+        "info": {
+            "source": "tables",
+            "pulse_ns": pulse, "temperature_K": temp, "current_mA": current,
+            "threshold": threshold,
+            "discard_invalids": builder.DISCARD_INVALIDS,
+            "tables_dir": str(tables_dir),
+            "seed_selection": selection,
+            "first_seed": rows[0][0], "last_seed": rows[-1][0],
+            "builder_stats": stats,
+        },
+    }
+
+
+def choose_seeds(rows):
+    """All seeds, seed range, or start seed + number of valid runs. Returns (rows, selection)."""
+    seeds = [s for s, _, _ in rows]
+    while True:
+        print("\nSeed selection:")
+        print("  1. All seeds")
+        print("  2. Seed range")
+        print("  3. Start seed + number of valid runs")
+        mode = ask("Choose [1/2/3]", "1")
+
+        if mode == "1":
+            selection = {"mode": "all"}
+            chosen, valid = select_seeds(rows, selection)
+            print(f"  All seeds {seeds[0]}-{seeds[-1]}: {len(chosen)} runs, {valid} valid -> {valid} bits")
+            return chosen, selection
+
+        if mode == "2":
+            start = ask_int("  Start seed", seeds[0])
+            end = ask_int("  End seed", seeds[-1])
+            if start > end:
+                start, end = end, start
+            selection = {"mode": "range", "start_seed": start, "end_seed": end}
+            chosen, valid = select_seeds(rows, selection)
+            print(f"  Seeds {start}-{end}: {len(chosen)} runs found, {valid} valid -> {valid} bits")
+            if valid == 0:
+                print("  No valid runs in that range.")
+                continue
+            return chosen, selection
+
+        if mode == "3":
+            start = ask_int("  Start seed", seeds[0])
+            after = [r for r in rows if r[0] >= start]
+            available = sum(r[1] is not None for r in after)
+            if available == 0:
+                print(f"  No valid runs from seed {start} on.")
+                continue
+            wanted = ask_int("  Number of valid runs", available, lo=1)
+            if wanted > available:
+                print(f"  Only {available} valid runs available from seed {start} "
+                      f"(seeds {after[0][0]}-{after[-1][0]}).")
+                if not ask_yes(f"  Run with {available} iterations instead?"):
+                    continue
+                wanted = available
+            selection = {"mode": "start+count", "start_seed": start, "valid_runs": wanted}
+            chosen, _ = select_seeds(rows, selection)
+            print(f"  Using seeds {chosen[0][0]}-{chosen[-1][0]}: "
+                  f"{len(chosen)} runs, {wanted} valid -> {wanted} bits")
+            return chosen, selection
+
+        print("  Please enter 1, 2 or 3.")
+
+
+def interactive_case(args, cases, cache):
+    """One test: parameter set, discard, seeds, NIST tests -> case dict."""
     print("\nAvailable parameter sets:")
     print(f"  {'#':>3} {'pulse_ns':>9} {'T_K':>6} {'I_mA':>8} {'tables':>7}")
     for n, c in enumerate(cases, 1):
         print(f"  {n:>3} {c['pulse']:>9.4f} {c['temperature']:>6g} {c['current']:>8.3f} {c['tables']:>7}")
-    sel = ask("Select sets (e.g. 1,3 or 'all')", "all").lower()
-    chosen = cases if sel == "all" else [cases[int(x) - 1] for x in re.split(r"[,\s]+", sel) if x]
-    args.threshold = float(ask("mz threshold", args.threshold))
-    args.discard_invalids = ask("Discard invalid runs (y/n)", "y").lower().startswith("y")
+    cset = cases[ask_int(f"Select parameter set [1-{len(cases)}]", lo=1, hi=len(cases)) - 1]
+    discard = ask_yes("Discard invalid runs")
+    builder.DISCARD_INVALIDS = discard
 
-    print("\nTests:")
+    key = (cset["folder"], discard)
+    if key not in cache:
+        print(f"\nReading {cset['tables']} tables in {cset['folder']} "
+              f"(|mz| threshold {args.threshold:g}) ...")
+        cache[key] = classify_seeds(builder.TABLES_ROOT / cset["folder"], args.threshold)
+    rows = cache[key]
+    if not rows:
+        print("  No table files with a seed number in their name were found.")
+        return None
+    count = lambda st: sum(r[2] == st for r in rows)
+    valid = sum(r[1] is not None for r in rows)
+    print(f"  seeds {rows[0][0]}-{rows[-1][0]}: {len(rows)} runs, {valid} usable "
+          f"(0: {count('VALID_0')}, 1: {count('VALID_1')}, invalid: "
+          f"{count('INVALID_DISCARDED') + count('INVALID_FORCED_0') + count('INVALID_FORCED_1')}"
+          + (f", unreadable: {count('FAILED')}" if count("FAILED") else "") + ")")
+
+    chosen, selection = choose_seeds(rows)
+    case = build_case_from_seeds(cset["pulse"], cset["temperature"], cset["current"],
+                                 builder.TABLES_ROOT / cset["folder"], chosen, selection, args.threshold)
+    n_bits = len(case["bits"])
+
+    print(f"\nTests (sequence = {n_bits:,} bits):")
     for t in TESTS:
-        print(f"  [{t[0]:>2}] {t[2]:<30} min {t[3]:>9,} bits")
-    args.tests = ask("Select tests (numbers/names, 'auto' = all that fit, 'all')", "auto")
-    args.cases = [(c["pulse"], c["temperature"], c["current"]) for c in chosen]
+        fits = "" if n_bits >= t[3] else "  (too short)"
+        print(f"  [{t[0]:>2}] {t[2]:<30} min {t[3]:>9,} bits{fits}")
+    while True:
+        spec = ask("Select tests (numbers/names, 'auto' = all that fit, 'all')", "auto")
+        try:
+            parse_tests(spec)
+            break
+        except ValueError as e:
+            print(f"  {e}")
+    case["tests"] = spec
+    return case
+
+
+def interactive(args):
+    """Collect one or more tests; each runs as its own case, summarised at the end."""
+    cases = discover_cases()
+    if not cases:
+        sys.exit(f"No parameter folders found in {builder.TABLES_ROOT}. "
+                 "Use --bits-file or --csv instead.")
+    cache = {}
+    while True:
+        print(f"\n{'=' * 30} Test {len(args.prebuilt) + 1} {'=' * 30}")
+        case = interactive_case(args, cases, cache)
+        if case:
+            args.prebuilt.append(case)
+            print(f"\nQueued tests:")
+            for n, c in enumerate(args.prebuilt, 1):
+                print(f"  {n}. {c['name']:<40} {len(c['bits']):>9,} bits   tests: {c['tests']}")
+        if not ask_yes("\nAdd another test to this run?", "n"):
+            break
+    if not args.prebuilt:
+        sys.exit("No tests queued.")
     print()
 
 
@@ -496,7 +789,13 @@ def main():
     sel.add_argument("--all-cases", action="store_true", help="every folder found in results/tables")
     sel.add_argument("--list", action="store_true", help="list available parameter sets and exit")
     seq = ap.add_argument_group("sequence building")
-    seq.add_argument("--threshold", type=float, default=0.8, help="|mz| threshold (default 0.8)")
+    seq.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD,
+                     help=f"|mz| threshold (default {DEFAULT_THRESHOLD})")
+    seq.add_argument("--start-seed", type=int,
+                     help="first seed (default: lowest). Alone or with --end-seed = seed range")
+    seq.add_argument("--end-seed", type=int, help="last seed of a seed range (default: highest)")
+    seq.add_argument("--valid-runs", type=int,
+                     help="with --start-seed: collect this many valid runs (fails if there are fewer)")
     seq.add_argument("--keep-invalids", action="store_true",
                      help="force invalid runs to a bit by the sign of mz instead of discarding")
     seq.add_argument("--invert", action="store_true", help="SWITCHED=1 instead of builder default (NOT_SWITCHED=1)")
@@ -517,48 +816,79 @@ def main():
     out.add_argument("--tag", default="", help="suffix for the run folder name")
     out.add_argument("--timeout", type=int, default=3600, help="seconds per case (default 3600)")
     args = ap.parse_args()
-    args.cases = []
+    args.prebuilt = []      # case dicts already built by the interactive menu
 
     if args.list:
         for c in discover_cases():
             print(f"{c['folder']:<32} tables={c['tables']}")
         return 0
 
+    # check STS first so the interactive menu isn't answered in vain
+    sts_dir, assess = find_sts(args.sts_dir)
+
     no_selection = not (args.pulse or args.temperature or args.current or args.csv
                         or args.bits_file or args.all_cases)
     if no_selection:
-        interactive(args)
-        args.keep_invalids = not args.discard_invalids
+        interactive(args)                       # each case carries its own discard setting
 
     builder.DISCARD_INVALIDS = not args.keep_invalids
 
-    # ---- assemble cases
-    jobs = []   # callables returning case dicts
-    for pulse, temp, cur in args.cases:
-        jobs.append(lambda p=pulse, t=temp, c=cur, th=args.threshold: build_case_from_params(p, t, c, th))
+    # ---- seed selection for table-based cases (same choices as the interactive seed menu)
+    try:
+        seed_sel = make_seed_selection(args.start_seed, args.end_seed, args.valid_runs)
+        selection = parse_tests(args.tests)
+    except ValueError as e:
+        sys.exit(f"ERROR: {e}")
+
+    # ---- assemble cases: (label, builder, test selection or None = --tests)
+    jobs = []
+    for case in args.prebuilt:
+        jobs.append((case["name"], lambda c=case: c, case.get("tests")))
 
     if args.pulse or args.temperature or args.current:
         if not (args.pulse and args.temperature and args.current):
             sys.exit("ERROR: give --pulse, --temperature and --current together.")
         for p, t, c in itertools.product(args.pulse, args.temperature, args.current):
-            jobs.append(lambda p=p, t=t, c=c: build_case_from_params(p, t, c, args.threshold))
+            jobs.append((case_name(p, t, c),
+                         lambda p=p, t=t, c=c: build_case_from_params(p, t, c, args.threshold, seed_sel),
+                         None))
 
     if args.csv:
-        for row in builder.load_parameter_rows(args.csv):
-            jobs.append(lambda r=row: build_case_from_params(
-                float(r["pulse_ns"]), float(r["temperature_K"]), float(r["current_mA"]),
-                float(r.get("threshold") or args.threshold)))
+        # optional per-row columns: start_seed, end_seed, valid_runs, keep_invalids, tests
+        def opt(row, key):
+            v = (row.get(key) or "").strip()
+            return v or None
+        n = 1                                   # CSV line number for error messages
+        try:
+            for n, row in enumerate(builder.load_parameter_rows(args.csv), start=2):
+                p, t, c = float(row["pulse_ns"]), float(row["temperature_K"]), float(row["current_mA"])
+                ints = {k: int(opt(row, k)) if opt(row, k) else None
+                        for k in ("start_seed", "end_seed", "valid_runs")}
+                row_sel = (make_seed_selection(ints["start_seed"], ints["end_seed"], ints["valid_runs"])
+                           if any(v is not None for v in ints.values()) else seed_sel)
+                keep = opt(row, "keep_invalids")
+                discard = None if keep is None else keep.lower() not in ("1", "true", "yes", "y")
+                tests = opt(row, "tests")
+                if tests:
+                    parse_tests(tests)
+                th = float(opt(row, "threshold") or args.threshold)
+                jobs.append((case_name(p, t, c),
+                             lambda p=p, t=t, c=c, th=th, s=row_sel, d=discard:
+                                 build_case_from_params(p, t, c, th, s, d),
+                             tests))
+        except ValueError as e:
+            sys.exit(f"ERROR: {args.csv} line {n}: {e}")
 
     if args.all_cases:
         for c in discover_cases():
-            jobs.append(lambda c=c: build_case_from_params(
-                c["pulse"], c["temperature"], c["current"], args.threshold))
+            jobs.append((case_name(c["pulse"], c["temperature"], c["current"]),
+                         lambda c=c: build_case_from_params(
+                             c["pulse"], c["temperature"], c["current"], args.threshold, seed_sel),
+                         None))
 
     for bf in args.bits_file or []:
-        jobs.append(lambda bf=bf: build_case_from_file(bf))
+        jobs.append((f"file_{Path(bf).stem}", lambda bf=bf: build_case_from_file(bf), None))
 
-    sts_dir, assess = find_sts(args.sts_dir)
-    selection = parse_tests(args.tests)
     params = {"blockfreq": args.block_freq_m, "nonoverlap": args.nonoverlap_m,
               "overlap": args.overlap_m, "apen": args.apen_m,
               "serial": args.serial_m, "linear": args.linear_m}
@@ -566,37 +896,62 @@ def main():
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S") + (f"_{args.tag}" if args.tag else "")
     run_dir = args.out / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / "run_config.json").write_text(json.dumps({
+    if args.csv:
+        shutil.copy2(args.csv, run_dir / "cases.csv")          # keeps the run reproducible
+    config = {
         "time": datetime.now().isoformat(timespec="seconds"),
         "command": sys.argv, "sts_dir": str(sts_dir), "assess": str(assess),
         "tests": selection, "test_parameters": {k: v for k, v in params.items() if v is not None},
         "threshold": args.threshold, "discard_invalids": builder.DISCARD_INVALIDS,
+        "seed_selection": seed_sel or {"mode": "all"},
         "invert": args.invert, "streams": args.streams, "stream_length": args.stream_length,
         "max_bits": args.max_bits, "alpha": ALPHA,
-    }, indent=2, default=str))
+    }
+    (run_dir / "run_config.json").write_text(json.dumps(config, indent=2, default=str))
 
     print(f"\nRun folder: {run_dir}\nSTS: {assess}\nCases: {len(jobs)}\n")
 
-    results, texts, errors = [], [], 0
-    for build in jobs:
+    results, texts, entries, used = [], [], [], set()
+    for label, build, tests in jobs:
         try:
             case = build()
-            res, text = run_case(case, args, run_dir, assess, sts_dir, selection, params)
+            name, k = case["name"], 2
+            while name in used:                                    # same set tested twice
+                name, k = f"{case['name']}_{k}", k + 1
+            case["name"] = name
+            used.add(name)
+            label = name
+            test_sel = parse_tests(tests) if tests else selection
+            res, text = run_case(case, args, run_dir, assess, sts_dir, test_sel, params)
+            res["tests_requested"] = tests or args.tests
+            (run_dir / name / "results.json").write_text(json.dumps(res, indent=2))
+            entries.append({"case": name, "result": res, "error": None})
         except Exception as e:                                      # keep going with the other cases
-            errors += 1
-            text = f"CASE FAILED: {e}\n"
+            text = f"CASE FAILED: {label}: {e}\n"
             res = None
+            entries.append({"case": label, "result": None, "error": str(e)})
         print(text)
         texts.append(text)
         if res:
             results.append(res)
 
     write_summary_csv(run_dir / "summary.csv", results)
+    (run_dir / "overview.json").write_text(json.dumps(entries, indent=2))
+    config["cases"] = [{"case": e["case"], "error": e["error"],
+                        **({"seed_selection": e["result"]["seed_selection"],
+                            "discard_invalids": e["result"]["discard_invalids"],
+                            "tests": e["result"]["tests_requested"]} if e["result"] else {})}
+                       for e in entries]
+    (run_dir / "run_config.json").write_text(json.dumps(config, indent=2, default=str))
+
+    errors = sum(e["error"] is not None for e in entries)
     n_fail = sum(t["status"] == "FAIL" for r in results for t in r["tests"])
     n_pass = sum(t["status"] == "PASS" for r in results for t in r["tests"])
+    overview = format_overview(entries)
     footer = (f"TOTAL: {n_pass} passed, {n_fail} failed, {errors} case(s) errored\n"
               f"Stored in: {run_dir}\n")
-    (run_dir / "report.txt").write_text("\n".join(texts) + "\n" + footer)
+    (run_dir / "report.txt").write_text("\n".join(texts) + "\n" + overview + "\n" + footer)
+    print(overview)
     print(footer)
     return 2 if errors else (1 if n_fail else 0)
 
