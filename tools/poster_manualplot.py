@@ -25,10 +25,14 @@ Run from the tools folder:
 
 from pathlib import Path
 import re
+import sys
 
 import pandas as pd
 import matplotlib.pyplot as plt
 import matplotlib.font_manager as fm
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from modules.mumax_table import read_mumax_table
 
 
 # ============================================================
@@ -555,30 +559,21 @@ def read_table(
 ):
 
     """
-    Supports the same table formats used by manualplot.py.
+    Read a MuMax3 table using its header (see modules/mumax_table.py).
 
-    4 columns:
-        t mx my mz
-
-    7 columns:
-        t mx1 my1 mz1 mx2 my2 mz2
-
-    For the 7-column format, mz2 is plotted.
+    Works for old 4-column (t mx my mz) and 7-column
+    (t mx1 my1 mz1 mx2 my2 mz2) tables and for tables with extra
+    columns such as energies. The last mz block is plotted.
     """
 
     try:
 
-        df = pd.read_csv(
-            file,
-            sep=r"\s+",
-            comment="#",
-            header=None
-        )
+        df, mz_col = read_mumax_table(file)
 
     except Exception as exc:
 
         print(
-            f"ERROR reading {file.name}:"
+            f"Skipping {file.name}:"
         )
 
         print(
@@ -591,49 +586,7 @@ def read_table(
 
         return None, None
 
-    # --------------------------------------------------------
-    # Standard single-magnet table.
-    # --------------------------------------------------------
-
-    if df.shape[1] == 4:
-
-        df.columns = [
-            "t",
-            "mx",
-            "my",
-            "mz",
-        ]
-
-        mz = df["mz"]
-
-    # --------------------------------------------------------
-    # Two-magnet table.
-    # --------------------------------------------------------
-
-    elif df.shape[1] == 7:
-
-        df.columns = [
-            "t",
-            "mx1",
-            "my1",
-            "mz1",
-            "mx2",
-            "my2",
-            "mz2",
-        ]
-
-        mz = df["mz2"]
-
-    else:
-
-        print(
-            f"Skipping {file.name}: "
-            f"{df.shape[1]} columns found."
-        )
-
-        return None, None
-
-    return df, mz
+    return df, df[mz_col]
 
 
 # ============================================================

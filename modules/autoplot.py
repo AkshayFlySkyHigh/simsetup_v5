@@ -16,6 +16,8 @@ from matplotlib.gridspec import GridSpec
 
 import re
 
+from modules.mumax_table import read_mumax_table
+
 
 def get_specific_table_files(
     tables_folder,
@@ -159,16 +161,11 @@ def create_autoplot(
         #print("reading:", table_file)
 
         try:
-        
-            df = pd.read_csv(
-                table_file,
-                sep=r"\s+",
-                comment="#",
-                header=None,
-            )
+
+            df, mz_col = read_mumax_table(table_file)
 
         except Exception as e:
-        
+
             print(f"AUTOPLOT PARSE ERROR: {table_file}")
             print(e)
             continue
@@ -176,42 +173,7 @@ def create_autoplot(
         if len(df) == 0:
             continue
         
-        ncols = df.shape[1]
-
-        if ncols == 7:
-        
-            df.columns = [
-                "t",
-                "mx1",
-                "my1",
-                "mz1",
-                "mx2",
-                "my2",
-                "mz2",
-            ]
-
-            mz = df["mz2"]
-
-        elif ncols == 4:
-        
-            df.columns = [
-                "t",
-                "mx",
-                "my",
-                "mz",
-            ]
-
-            mz = df["mz"]
-
-        else:
-        
-            print(
-                f"AUTOPLOT BAD TABLE: "
-                f"{table_file} "
-                f"({ncols} columns)"
-            )
-
-            continue
+        mz = df[mz_col]
         
         t_ns = df["t"] * 1e9
 
@@ -575,16 +537,11 @@ def create_autoplot_specific(
         #print("reading:", table_file)
 
         try:
-        
-            df = pd.read_csv(
-                table_file,
-                sep=r"\s+",
-                comment="#",
-                header=None,
-            )
+
+            df, mz_col = read_mumax_table(table_file)
 
         except Exception as e:
-        
+
             print(f"AUTOPLOT PARSE ERROR: {table_file}")
             print(e)
             continue
@@ -592,42 +549,7 @@ def create_autoplot_specific(
         if len(df) == 0:
             continue
         
-        ncols = df.shape[1]
-
-        if ncols == 7:
-        
-            df.columns = [
-                "t",
-                "mx1",
-                "my1",
-                "mz1",
-                "mx2",
-                "my2",
-                "mz2",
-            ]
-
-            mz = df["mz2"]
-
-        elif ncols == 4:
-        
-            df.columns = [
-                "t",
-                "mx",
-                "my",
-                "mz",
-            ]
-
-            mz = df["mz"]
-
-        else:
-        
-            print(
-                f"AUTOPLOT BAD TABLE: "
-                f"{table_file} "
-                f"({ncols} columns)"
-            )
-
-            continue
+        mz = df[mz_col]
         
         t_ns = df["t"] * 1e9
 

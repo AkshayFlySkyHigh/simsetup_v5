@@ -9,6 +9,8 @@ import pandas as pd
 from modules.config import *
 import socket
 
+from modules.mumax_table import read_mumax_table
+
 from modules.utils import (
     make_hash,
     classify_state,
@@ -25,50 +27,10 @@ from modules.utils import (
 def read_table(tablefile):
     """
     Read a Mumax table and return the dataframe with proper
-    column names.
+    column names (from the table header) and the mz column.
     """
 
-    df = pd.read_csv(
-        tablefile,
-        sep=r"\s+",
-        comment="#",
-        header=None,
-    )
-
-    ncols = df.shape[1]
-
-    if ncols == 7:
-
-        df.columns = [
-            "t",
-            "mx1",
-            "my1",
-            "mz1",
-            "mx2",
-            "my2",
-            "mz2",
-        ]
-
-        mz_col = "mz2"
-
-    elif ncols == 4:
-
-        df.columns = [
-            "t",
-            "mx",
-            "my",
-            "mz",
-        ]
-
-        mz_col = "mz"
-
-    else:
-
-        raise RuntimeError(
-            f"Unexpected table format ({ncols} columns)"
-        )
-
-    return df, mz_col
+    return read_mumax_table(tablefile)
 
 
 # ============================================================

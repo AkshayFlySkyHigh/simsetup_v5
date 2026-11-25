@@ -2,7 +2,8 @@
 """Create a poster-ready MP4 in which magnetisation traces draw left-to-right.
 
 The interface accepts the simulation table layout used by this project:
-four columns (t mx my mz) or seven columns (t mx1 my1 mz1 mx2 my2 mz2).
+four columns (t mx my mz), seven columns (t mx1 my1 mz1 mx2 my2 mz2), or
+any wider table with a MuMax3 header (e.g. with energy columns).
 Files are grouped by their containing folder and identified by ``seed<number>``
 in their filename.  This keeps it compatible with the existing manual-plot
 tools while avoiding any hard-coded dataset path.
@@ -34,6 +35,10 @@ from matplotlib import animation, font_manager as fm, pyplot as plt
 import numpy as np
 import pandas as pd
 from PIL import Image
+
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from modules.mumax_table import read_mumax_table  # noqa: E402
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -191,13 +196,15 @@ def find_table_sets(root: Path) -> list[TableSet]:
 
 def read_trace(table_file: Path, cutoff_ns: float) -> tuple[np.ndarray, np.ndarray]:
     """Load the mz trace, converting seconds to ns and applying a time crop."""
-    data = pd.read_csv(table_file, sep=r"\s+", comment="#", header=None)
-    if data.empty or data.shape[1] not in (4, 7):
-        raise ValueError("expected a non-empty 4- or 7-column whitespace table")
+    try:
+        data, mz_col = read_mumax_table(table_file)
+    except Exception as exc:
+        raise ValueError(f"could not read MuMax3 table: {exc}") from exc
+    if data.empty:
+        raise ValueError("empty table")
 
-    time_ns = data.iloc[:, 0].to_numpy(dtype=float) * 1e9
-    mz_column = 3 if data.shape[1] == 4 else 6
-    mz = data.iloc[:, mz_column].to_numpy(dtype=float)
+    time_ns = data["t"].to_numpy(dtype=float) * 1e9
+    mz = data[mz_col].to_numpy(dtype=float)
     valid = np.isfinite(time_ns) & np.isfinite(mz) & (time_ns <= cutoff_ns)
     time_ns, mz = time_ns[valid], mz[valid]
     if len(time_ns) < 2:

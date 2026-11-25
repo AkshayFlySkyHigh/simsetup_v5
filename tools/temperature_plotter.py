@@ -38,6 +38,7 @@ matplotlib.use("Agg")  # Save to PNG only; works over PuTTY without a display.
 import matplotlib.pyplot as plt
 
 from modules.config import *
+from modules.mumax_table import final_mz_fast
 
 # Resolve config paths relative to the project root,
 # not relative to the directory from which this script is launched.
@@ -287,23 +288,10 @@ def choose_manual_sets():
 ##############################################################################
 
 def final_mz(table_file):
-    """mz of the last row; tables are t mx my mz (4 col) or t + 2x(mx my mz) (7 col)."""
+    """mz of the last row, located from the table header (works for old
+    4/7-column tables and for tables with extra energy columns)."""
 
-    with open(table_file, "rb") as f:
-
-        f.seek(0, 2)
-        size = f.tell()
-        f.seek(max(0, size - 4096))
-        tail = f.read().decode("utf-8", errors="replace")
-
-    for line in reversed(tail.splitlines()):
-
-        line = line.strip()
-
-        if line and not line.startswith("#"):
-            return float(line.split()[-1])
-
-    raise ValueError("no data rows")
+    return final_mz_fast(table_file)
 
 
 def count_states(folder, threshold):

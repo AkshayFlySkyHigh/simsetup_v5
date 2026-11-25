@@ -41,6 +41,7 @@ from modules.config import (
     MZ_THRESHOLD,
 )
 
+from modules.mumax_table import read_mumax_table
 from modules.utils import (
     format_title,
 )
@@ -87,58 +88,23 @@ def get_tables_folder(
 
 def read_table(table_file):
     """
-    Reads either
-        t mx my mz
-    or
-        t mx1 my1 mz1 mx2 my2 mz2
+    Read a MuMax3 table (any column layout, via its header) and
+    return time_ns and the last mz block.
     """
 
-    df = pd.read_csv(
-        table_file,
-        sep=r"\s+",
-        comment="#",
-        header=None,
-    )
+    try:
+        df, mz_col = read_mumax_table(table_file)
+    except Exception as e:
+        print(f"Skipping invalid table: {table_file} ({e})")
+        return None
 
     if len(df) == 0:
         return None
 
-    if df.shape[1] == 4:
-
-        df.columns = [
-            "t",
-            "mx",
-            "my",
-            "mz",
-        ]
-
-        return pd.DataFrame({
-            "time_ns": df["t"] * 1e9,
-            "mz": df["mz"],
-        })
-
-    elif df.shape[1] == 7:
-
-        df.columns = [
-            "t",
-            "mx1",
-            "my1",
-            "mz1",
-            "mx2",
-            "my2",
-            "mz2",
-        ]
-
-        return pd.DataFrame({
-            "time_ns": df["t"] * 1e9,
-            "mz": df["mz2"],
-        })
-
-    else:
-
-        print(f"Skipping invalid table: {table_file}")
-
-        return None
+    return pd.DataFrame({
+        "time_ns": df["t"] * 1e9,
+        "mz": df[mz_col],
+    })
 
 
 # ============================================================

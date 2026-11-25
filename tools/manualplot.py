@@ -28,6 +28,7 @@ import matplotlib.pyplot as plt
 from matplotlib.gridspec import GridSpec
 
 from modules.config import *
+from modules.mumax_table import read_mumax_table
 
 # Resolve config paths relative to the project root,
 # not relative to the directory from which this script is launched.
@@ -352,12 +353,7 @@ def read_mz_table(table_file):
 
     try:
 
-        df = pd.read_csv(
-            table_file,
-            sep=r"\s+",
-            comment="#",
-            header=None,
-        )
+        df, mz_col = read_mumax_table(table_file)
 
     except Exception as e:
 
@@ -372,44 +368,7 @@ def read_mz_table(table_file):
     if len(df) == 0:
         return None, None
 
-    ncols = df.shape[1]
-
-    if ncols == 7:
-
-        df.columns = [
-            "t",
-            "mx1",
-            "my1",
-            "mz1",
-            "mx2",
-            "my2",
-            "mz2",
-        ]
-
-        mz = df["mz2"]
-
-    elif ncols == 4:
-
-        df.columns = [
-            "t",
-            "mx",
-            "my",
-            "mz",
-        ]
-
-        mz = df["mz"]
-
-    else:
-
-        print(
-            f"MANUALPLOT BAD TABLE: "
-            f"{table_file} "
-            f"({ncols} columns)"
-        )
-
-        return None, None
-
-    return df, mz
+    return df, df[mz_col]
 
 
 ##############################################################################

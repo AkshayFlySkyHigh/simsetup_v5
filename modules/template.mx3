@@ -40,6 +40,17 @@ postPulseDuration := graphwindow - (pulseDuration + prePulseDuration)
 
 // save to table
 tableAdd(m)
+
+// energy terms (J); all MuMax3 energy quantities, including ones that
+// should be zero for this model (no B_ext, no magnetoelastic, no custom)
+tableAdd(E_total)
+tableAdd(E_exch)
+tableAdd(E_demag)
+tableAdd(E_Zeeman)
+tableAdd(E_anis)
+tableAdd(E_therm)
+tableAdd(E_mel)
+tableAdd(E_custom)
 tableautosave(10e-12)
 
 // pulse off
