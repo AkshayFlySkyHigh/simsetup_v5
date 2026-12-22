@@ -27,7 +27,7 @@ SetSolver(5) // RK34
 MinDt = 1e-15
 
 relax()
-//save(m)
+save(m) // relaxed start state (OVF)
 
 // pulse parameters
 Jtot := {CURRENT} // total current in A
@@ -51,7 +51,25 @@ tableAdd(E_anis)
 tableAdd(E_therm)
 tableAdd(E_mel)
 tableAdd(E_custom)
+
+// torque and field averages over the magnet (T); added 2026-12-22
+tableAdd(torque)
+tableAdd(LLtorque)
+tableAdd(STTorque)
+tableAdd(MaxTorque)
+tableAdd(B_eff)
+tableAdd(B_demag)
+tableAdd(B_exch)
+tableAdd(B_anis)
+tableAdd(B_therm)
 tableautosave(10e-12)
+
+// spatial snapshots (OVF2 binary, ~13 kB each); iter_run copies them
+// to results/snapshots/ so they survive CLEANUP
+autosave(m, 50e-12)
+autosave(B_eff, 200e-12)
+autosave(torque, 200e-12)
+autosave(B_therm, 200e-12)
 
 // pulse off
 J = vector(0, 0, 0)
@@ -64,3 +82,4 @@ run(pulseDuration)
 // pulse off
 J = vector(0, 0, 0)
 run(postPulseDuration)
+save(m) // final state (OVF); skipped if early stop ends the run
