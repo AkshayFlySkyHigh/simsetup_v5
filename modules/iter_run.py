@@ -77,6 +77,52 @@ def get_latest_state(tablefile):
 
 
 # ============================================================
+# SNAPSHOTS
+# ============================================================
+
+def save_snapshots(run_dir, paths, seed, hash_id):
+    """
+    Copy every OVF file MuMax3 wrote (m maps, field and torque
+    maps) from run_<hash>.out/ into
+
+        results/snapshots/<folder>/seedNNNN_<hash>/
+
+    so they survive CLEANUP. Set SAVE_SNAPSHOTS = False in
+    config.py to skip this (default True).
+
+    Returns the snapshot directory, or None if nothing was saved.
+    """
+
+    if not globals().get("SAVE_SNAPSHOTS", True):
+        return None
+
+    ovf_files = sorted(Path(run_dir).glob("*.ovf"))
+
+    if not ovf_files:
+        return None
+
+    snapshot_dir = (
+        Path(RESULTS_DIR)
+        / "snapshots"
+        / paths["folder"]
+        / f"seed{seed:04d}_{hash_id}"
+    )
+
+    snapshot_dir.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    for f in ovf_files:
+        shutil.copy2(
+            f,
+            snapshot_dir / f.name,
+        )
+
+    return snapshot_dir
+
+
+# ============================================================
 # RUN ONE ITERATION
 # ============================================================
 
@@ -557,6 +603,17 @@ def run_iteration(
     )
 
     # ========================================================
+    # EXTRACT SNAPSHOTS (OVF)
+    # ========================================================
+
+    snapshot_dir = save_snapshots(
+        run_dir,
+        paths,
+        seed,
+        hash_id,
+    )
+
+    # ========================================================
     # FINAL STATE
     # ========================================================
 
@@ -663,6 +720,9 @@ def run_iteration(
 
         "hash":
             hash_id,
+
+        "snapshot_dir":
+            str(snapshot_dir) if snapshot_dir else None,
 
         "cached":
             False,
@@ -779,4 +839,7 @@ def run_iteration(
 
         "ovf_directory":
             str(run_dir),
+
+        "snapshot_dir":
+            str(snapshot_dir) if snapshot_dir else None,
     }

@@ -17,3 +17,14 @@ so old 4/7-column v4 tables can still be plotted and analysed.
 E_Zeeman, E_mel and E_custom are expected to be zero for this model
 (no external field, no magnetoelastic or custom terms); they are logged
 so this can be checked.
+
+## Spatial snapshots, torques and fields (2026-12-22)
+
+Besides t, m and the 8 energies, every run now also logs:
+
+- Table (every 10 ps): averages of `torque`, `LLtorque`, `STTorque`, `B_eff`, `B_demag`, `B_exch`, `B_anis`, `B_therm` (3 columns each) and the scalar `MaxTorque`.
+- OVF maps: `m` every 50 ps, `B_eff`, `torque` and `B_therm` every 200 ps, plus `m` after relax and at the end of the run.
+
+`iter_run.py` copies the OVF files to `results/snapshots/<folder>/seedNNNN_<hash>/` before cleanup, so they survive `CLEANUP = True`. Set `SAVE_SNAPSHOTS = False` in `config.py` to skip the copy.
+
+Benchmark (RTX 4070, MuMax 3.11.1, 300 K, seed 1, full 20 ns, no early stop): wall time 269 s against a 259-265 s baseline (about 0-3 %, within run-to-run noise). Output per full 20 ns run is about 12 MB (baseline 0.35 MB), so a 2000-seed temperature costs up to about 24 GB. Early stop reduces this in proportion to the simulated time.
