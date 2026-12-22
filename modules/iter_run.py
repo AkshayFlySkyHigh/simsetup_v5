@@ -8,6 +8,7 @@ import json
 import pandas as pd
 from modules.config import *
 import socket
+import re
 
 from modules.mumax_table import read_mumax_table
 
@@ -80,6 +81,34 @@ def get_latest_state(tablefile):
 # SNAPSHOTS
 # ============================================================
 
+SNAPSHOT_BLOCK = re.compile(
+    r"^// BEGIN SNAPSHOTS\r?\n.*?^// END SNAPSHOTS\r?\n",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+def snapshots_enabled():
+    """SAVE_SNAPSHOTS in config.py; True when it is not set."""
+
+    return bool(globals().get("SAVE_SNAPSHOTS", True))
+
+
+def apply_snapshot_setting(template):
+    """
+    Drop every BEGIN/END SNAPSHOTS block from the template when
+    SAVE_SNAPSHOTS = False, so MuMax3 writes no OVF files and only
+    the table (with torque/field averages) is kept.
+
+    This runs before hashing, so table-only and snapshot runs get
+    different hashes and never overwrite each other.
+    """
+
+    if snapshots_enabled():
+        return template
+
+    return SNAPSHOT_BLOCK.sub("", template)
+
+
 def save_snapshots(run_dir, paths, seed, hash_id):
     """
     Copy every OVF file MuMax3 wrote (m maps, field and torque
@@ -93,7 +122,7 @@ def save_snapshots(run_dir, paths, seed, hash_id):
     Returns the snapshot directory, or None if nothing was saved.
     """
 
-    if not globals().get("SAVE_SNAPSHOTS", True):
+    if not snapshots_enabled():
         return None
 
     ovf_files = sorted(Path(run_dir).glob("*.ovf"))
@@ -146,6 +175,10 @@ def run_iteration(
     template = Path(
         template_file
     ).read_text()
+
+    template = apply_snapshot_setting(
+        template
+    )
 
     # --------------------------------------------------------
     # HASH

@@ -27,7 +27,9 @@ SetSolver(5) // RK34
 MinDt = 1e-15
 
 relax()
+// BEGIN SNAPSHOTS
 save(m) // relaxed start state (OVF)
+// END SNAPSHOTS
 
 // pulse parameters
 Jtot := {CURRENT} // total current in A
@@ -64,12 +66,15 @@ tableAdd(B_anis)
 tableAdd(B_therm)
 tableautosave(10e-12)
 
+// BEGIN SNAPSHOTS
 // spatial snapshots (OVF2 binary, ~13 kB each); iter_run copies them
-// to results/snapshots/ so they survive CLEANUP
+// to results/snapshots/ so they survive CLEANUP. iter_run removes every
+// BEGIN/END SNAPSHOTS block when SAVE_SNAPSHOTS = False in config.py.
 autosave(m, 50e-12)
 autosave(B_eff, 200e-12)
 autosave(torque, 200e-12)
 autosave(B_therm, 200e-12)
+// END SNAPSHOTS
 
 // pulse off
 J = vector(0, 0, 0)
@@ -82,4 +87,6 @@ run(pulseDuration)
 // pulse off
 J = vector(0, 0, 0)
 run(postPulseDuration)
+// BEGIN SNAPSHOTS
 save(m) // final state (OVF); skipped if early stop ends the run
+// END SNAPSHOTS
